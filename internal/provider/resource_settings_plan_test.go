@@ -19,11 +19,12 @@ import (
 // fakeSettingsServer mimics /api/v2/settings: PUT replaces every override, GET reports overrides over env defaults.
 type fakeSettingsServer struct {
 	mu        sync.Mutex
-	overrides map[string]*int64
+	overrides map[string]any
 	puts      []map[string]any
 }
 
-var fakeSettingsDefaults = map[string]int64{"s3_health_up_threshold": 3, "s3_health_down_threshold": 6, "s3_health_interval_ms": 3000, "s3_health_timeout_ms": 1500}
+var fakeSettingsDefaults = map[string]any{"s3_health_up_threshold": 3, "s3_health_down_threshold": 6, "s3_health_interval_ms": 3000, "s3_health_timeout_ms": 1500,
+	"vault_health_transit_probe": false, "vault_health_interval_ms": 60000}
 
 func (f *fakeSettingsServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
@@ -32,38 +33,38 @@ func (f *fakeSettingsServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPut:
 		b, _ := io.ReadAll(r.Body)
 		var body map[string]any
-		var parsed map[string]*int64
+		var parsed settingsAPI
 		if json.Unmarshal(b, &body) != nil || json.Unmarshal(b, &parsed) != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
 		f.puts = append(f.puts, body)
-		f.overrides = parsed
+		f.overrides = body
 	case http.MethodDelete:
 		f.overrides = nil
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	resp := map[string]any{"valid": true}
-	overrides := map[string]*int64{}
+	overrides := map[string]any{}
 	for name, def := range fakeSettingsDefaults {
 		overrides[name] = f.overrides[name]
 		resp[name] = def
 		if v := f.overrides[name]; v != nil {
-			resp[name] = *v
+			resp[name] = v
 		}
 	}
 	resp["overrides"] = overrides
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
-func (f *fakeSettingsServer) setOverride(name string, v int64) {
+func (f *fakeSettingsServer) setOverride(name string, v any) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.overrides == nil {
-		f.overrides = map[string]*int64{}
+		f.overrides = map[string]any{}
 	}
-	f.overrides[name] = &v
+	f.overrides[name] = v
 }
 
 type settingsHarness struct {
@@ -109,13 +110,13 @@ func hasProtoErrors(diags []*tfprotov6.Diagnostic) bool {
 	return false
 }
 
-func (h *settingsHarness) config(set map[string]int64) tftypes.Value {
+func (h *settingsHarness) config(set map[string]any) tftypes.Value {
 	attrs := map[string]tftypes.Value{}
 	for name, at := range h.objType.AttributeTypes {
 		attrs[name] = tftypes.NewValue(at, nil)
 	}
 	for name, v := range set {
-		attrs[name] = tftypes.NewValue(tftypes.Number, v)
+		attrs[name] = tftypes.NewValue(h.objType.AttributeTypes[name], v)
 	}
 	return tftypes.NewValue(h.objType, attrs)
 }
@@ -127,7 +128,7 @@ func (h *settingsHarness) proposed(prior, config tftypes.Value) tftypes.Value {
 		return config
 	}
 	out := h.attrs(prior)
-	for _, name := range settingsIntAttrs {
+	for _, name := range settingsAttrs {
 		out[name] = cfg[name]
 	}
 	return tftypes.NewValue(h.objType, out)
@@ -195,7 +196,7 @@ func (h *settingsHarness) refresh(state tftypes.Value) tftypes.Value {
 }
 
 // converge plans and applies config from prior, as terraform apply does.
-func (h *settingsHarness) converge(prior tftypes.Value, set map[string]int64) tftypes.Value {
+func (h *settingsHarness) converge(prior tftypes.Value, set map[string]any) tftypes.Value {
 	cfg := h.config(set)
 	return h.apply(prior, h.plan(prior, cfg), cfg)
 }
@@ -211,6 +212,15 @@ func (h *settingsHarness) intAttr(v tftypes.Value, name string) *int64 {
 	}
 	i, _ := f.Int64()
 	return &i
+}
+
+func (h *settingsHarness) boolAttr(v tftypes.Value, name string) *bool {
+	h.t.Helper()
+	var b *bool
+	if err := h.attrs(v)[name].As(&b); err != nil {
+		h.t.Fatal(err)
+	}
+	return b
 }
 
 func (h *settingsHarness) effective(v tftypes.Value, name string) tftypes.Value {
@@ -246,17 +256,17 @@ func assertPutNull(t *testing.T, body map[string]any, name string) {
 
 func TestSettingsPlan_RemovingAttributeClearsOverride(t *testing.T) {
 	h := newSettingsHarness(t)
-	state := h.converge(tftypes.NewValue(h.objType, nil), map[string]int64{"s3_health_up_threshold": 2, "s3_health_down_threshold": 5})
+	state := h.converge(tftypes.NewValue(h.objType, nil), map[string]any{"s3_health_up_threshold": 2, "s3_health_down_threshold": 5})
 	if got := h.intAttr(state, "s3_health_down_threshold"); got == nil || *got != 5 {
 		t.Fatalf("down threshold after create: expected 5, got %v", got)
 	}
 
 	state = h.refresh(state)
-	if planned := h.plan(state, h.config(map[string]int64{"s3_health_up_threshold": 2, "s3_health_down_threshold": 5})); !planned.Equal(state) {
+	if planned := h.plan(state, h.config(map[string]any{"s3_health_up_threshold": 2, "s3_health_down_threshold": 5})); !planned.Equal(state) {
 		t.Errorf("unchanged config must plan no changes, got %v", planned)
 	}
 
-	cfg := h.config(map[string]int64{"s3_health_up_threshold": 2})
+	cfg := h.config(map[string]any{"s3_health_up_threshold": 2})
 	planned := h.plan(state, cfg)
 	if planned.Equal(state) {
 		t.Fatal("removing s3_health_down_threshold must plan a change")
@@ -281,7 +291,7 @@ func TestSettingsPlan_RemovingAttributeClearsOverride(t *testing.T) {
 
 func TestSettingsPlan_RevertsOutOfBandOverride(t *testing.T) {
 	h := newSettingsHarness(t)
-	set := map[string]int64{"s3_health_up_threshold": 2}
+	set := map[string]any{"s3_health_up_threshold": 2}
 	state := h.converge(tftypes.NewValue(h.objType, nil), set)
 	puts := h.putCount()
 
@@ -320,5 +330,37 @@ func TestSettingsPlan_ImportSeesExistingOverrides(t *testing.T) {
 	}
 	if got := h.intAttr(h.plan(state, h.config(nil)), "s3_health_timeout_ms"); got != nil {
 		t.Errorf("an empty config must plan the imported override away, got %d", *got)
+	}
+}
+
+func TestSettingsPlan_RemovingVaultHealthClearsOverride(t *testing.T) {
+	h := newSettingsHarness(t)
+	state := h.converge(tftypes.NewValue(h.objType, nil), map[string]any{"vault_health_transit_probe": true, "vault_health_interval_ms": 5000})
+	body := h.lastPut()
+	if body["vault_health_transit_probe"] != true || body["vault_health_interval_ms"] != float64(5000) {
+		t.Fatalf("PUT vault health: unexpected body %v", body)
+	}
+	state = h.refresh(state)
+	if got := h.boolAttr(state, "vault_health_transit_probe"); got == nil || !*got {
+		t.Fatalf("transit probe after create: expected true, got %v", got)
+	}
+	if !h.effective(state, "vault_health_interval_ms").Equal(tftypes.NewValue(tftypes.Number, 5000)) {
+		t.Errorf("effective vault interval: expected 5000, got %v", h.effective(state, "vault_health_interval_ms"))
+	}
+
+	cfg := h.config(nil)
+	planned := h.plan(state, cfg)
+	if got := h.boolAttr(planned, "vault_health_transit_probe"); got != nil {
+		t.Errorf("planned transit probe: expected null, got %v", *got)
+	}
+	state = h.apply(state, planned, cfg)
+	body = h.lastPut()
+	assertPutNull(t, body, "vault_health_transit_probe")
+	assertPutNull(t, body, "vault_health_interval_ms")
+	if !h.effective(state, "vault_health_transit_probe").Equal(tftypes.NewValue(tftypes.Bool, false)) {
+		t.Errorf("effective transit probe: expected env default false, got %v", h.effective(state, "vault_health_transit_probe"))
+	}
+	if !h.effective(state, "vault_health_interval_ms").Equal(tftypes.NewValue(tftypes.Number, 60000)) {
+		t.Errorf("effective vault interval: expected env default 60000, got %v", h.effective(state, "vault_health_interval_ms"))
 	}
 }

@@ -27,10 +27,12 @@ var (
 )
 
 var settingsEffectiveAttrTypes = map[string]attr.Type{
-	"s3_health_up_threshold":   types.Int64Type,
-	"s3_health_down_threshold": types.Int64Type,
-	"s3_health_interval_ms":    types.Int64Type,
-	"s3_health_timeout_ms":     types.Int64Type,
+	"s3_health_up_threshold":     types.Int64Type,
+	"s3_health_down_threshold":   types.Int64Type,
+	"s3_health_interval_ms":      types.Int64Type,
+	"s3_health_timeout_ms":       types.Int64Type,
+	"vault_health_transit_probe": types.BoolType,
+	"vault_health_interval_ms":   types.Int64Type,
 }
 
 type settingsResource struct {
@@ -38,12 +40,14 @@ type settingsResource struct {
 }
 
 type settingsResourceModel struct {
-	ID                    types.String `tfsdk:"id"`
-	S3HealthUpThreshold   types.Int64  `tfsdk:"s3_health_up_threshold"`
-	S3HealthDownThreshold types.Int64  `tfsdk:"s3_health_down_threshold"`
-	S3HealthIntervalMs    types.Int64  `tfsdk:"s3_health_interval_ms"`
-	S3HealthTimeoutMs     types.Int64  `tfsdk:"s3_health_timeout_ms"`
-	Effective             types.Object `tfsdk:"effective"`
+	ID                      types.String `tfsdk:"id"`
+	S3HealthUpThreshold     types.Int64  `tfsdk:"s3_health_up_threshold"`
+	S3HealthDownThreshold   types.Int64  `tfsdk:"s3_health_down_threshold"`
+	S3HealthIntervalMs      types.Int64  `tfsdk:"s3_health_interval_ms"`
+	S3HealthTimeoutMs       types.Int64  `tfsdk:"s3_health_timeout_ms"`
+	VaultHealthTransitProbe types.Bool   `tfsdk:"vault_health_transit_probe"`
+	VaultHealthIntervalMs   types.Int64  `tfsdk:"vault_health_interval_ms"`
+	Effective               types.Object `tfsdk:"effective"`
 }
 
 func init() { registerResource(NewSettingsResource) }
@@ -63,6 +67,7 @@ var settingsAttrBounds = map[string]settingsBounds{
 	"s3_health_down_threshold": {1, 100},
 	"s3_health_interval_ms":    {500, 3600000},
 	"s3_health_timeout_ms":     {100, 3599999},
+	"vault_health_interval_ms": {1000, 3600000},
 }
 
 func settingsIntAttribute(name, description string) schema.Int64Attribute {
@@ -73,6 +78,13 @@ func settingsIntAttribute(name, description string) schema.Int64Attribute {
 	}
 	return schema.Int64Attribute{
 		Description: desc + " Unset clears the override, reverting to the server's environment default.",
+		Optional:    true,
+	}
+}
+
+func settingsBoolAttribute(description string) schema.BoolAttribute {
+	return schema.BoolAttribute{
+		Description: description + " Unset clears the override, reverting to the server's environment default.",
 		Optional:    true,
 	}
 }
@@ -92,18 +104,22 @@ func (r *settingsResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 					stringplanmodifier.UseStateForUnknown(),
 				},
 			},
-			"s3_health_up_threshold":   settingsIntAttribute("s3_health_up_threshold", "Consecutive successful S3 health probes before the backend is marked up."),
-			"s3_health_down_threshold": settingsIntAttribute("s3_health_down_threshold", "Consecutive failed S3 health probes before the backend is marked down."),
-			"s3_health_interval_ms":    settingsIntAttribute("s3_health_interval_ms", "Interval between S3 health probes, in milliseconds."),
-			"s3_health_timeout_ms":     settingsIntAttribute("s3_health_timeout_ms", "Timeout of each S3 health probe, in milliseconds; must be shorter than s3_health_interval_ms."),
+			"s3_health_up_threshold":     settingsIntAttribute("s3_health_up_threshold", "Consecutive successful S3 health probes before the backend is marked up."),
+			"s3_health_down_threshold":   settingsIntAttribute("s3_health_down_threshold", "Consecutive failed S3 health probes before the backend is marked down."),
+			"s3_health_interval_ms":      settingsIntAttribute("s3_health_interval_ms", "Interval between S3 health probes, in milliseconds."),
+			"s3_health_timeout_ms":       settingsIntAttribute("s3_health_timeout_ms", "Timeout of each S3 health probe, in milliseconds; must be shorter than s3_health_interval_ms."),
+			"vault_health_transit_probe": settingsBoolAttribute("Health-check Vault with a billed transit encrypt instead of sys/health, in transit mode."),
+			"vault_health_interval_ms":   settingsIntAttribute("vault_health_interval_ms", "Interval between Vault health checks, in milliseconds, in transit mode."),
 			"effective": schema.SingleNestedAttribute{
 				Description: "Settings the server is running with: each override, or the environment default where unset.",
 				Computed:    true,
 				Attributes: map[string]schema.Attribute{
-					"s3_health_up_threshold":   settingsEffectiveAttribute("Effective S3 health up threshold."),
-					"s3_health_down_threshold": settingsEffectiveAttribute("Effective S3 health down threshold."),
-					"s3_health_interval_ms":    settingsEffectiveAttribute("Effective S3 health probe interval, in milliseconds."),
-					"s3_health_timeout_ms":     settingsEffectiveAttribute("Effective S3 health probe timeout, in milliseconds."),
+					"s3_health_up_threshold":     settingsEffectiveAttribute("Effective S3 health up threshold."),
+					"s3_health_down_threshold":   settingsEffectiveAttribute("Effective S3 health down threshold."),
+					"s3_health_interval_ms":      settingsEffectiveAttribute("Effective S3 health probe interval, in milliseconds."),
+					"s3_health_timeout_ms":       settingsEffectiveAttribute("Effective S3 health probe timeout, in milliseconds."),
+					"vault_health_transit_probe": schema.BoolAttribute{Description: "Effective Vault health transit probe toggle.", Computed: true},
+					"vault_health_interval_ms":   settingsEffectiveAttribute("Effective Vault health check interval, in milliseconds."),
 				},
 			},
 		},
@@ -167,6 +183,7 @@ func (r *settingsResource) ValidateConfig(ctx context.Context, req resource.Vali
 		"s3_health_down_threshold": config.S3HealthDownThreshold,
 		"s3_health_interval_ms":    config.S3HealthIntervalMs,
 		"s3_health_timeout_ms":     config.S3HealthTimeoutMs,
+		"vault_health_interval_ms": config.VaultHealthIntervalMs,
 	} {
 		b := settingsAttrBounds[name]
 		if knownInt64(v) && (v.ValueInt64() < b.min || v.ValueInt64() > b.max) {
@@ -216,7 +233,7 @@ func warnInvalidSettings(resp settingsResponseAPI, diags *diag.Diagnostics) {
 		return
 	}
 	diags.AddWarning("effective settings are invalid",
-		"The server reports its effective settings as invalid and keeps running with its previous S3 health configuration: "+resp.Error)
+		"The server reports its effective settings as invalid and keeps running with its previous health configuration: "+resp.Error)
 }
 
 func knownInt64(v types.Int64) bool {
@@ -230,29 +247,42 @@ func int64Ptr(v types.Int64) *int64 {
 	return v.ValueInt64Pointer()
 }
 
+func boolPtr(v types.Bool) *bool {
+	if v.IsNull() || v.IsUnknown() {
+		return nil
+	}
+	return v.ValueBoolPointer()
+}
+
 func settingsModelToAPI(m settingsResourceModel) settingsAPI {
 	return settingsAPI{
-		S3HealthUpThreshold:   int64Ptr(m.S3HealthUpThreshold),
-		S3HealthDownThreshold: int64Ptr(m.S3HealthDownThreshold),
-		S3HealthIntervalMs:    int64Ptr(m.S3HealthIntervalMs),
-		S3HealthTimeoutMs:     int64Ptr(m.S3HealthTimeoutMs),
+		S3HealthUpThreshold:     int64Ptr(m.S3HealthUpThreshold),
+		S3HealthDownThreshold:   int64Ptr(m.S3HealthDownThreshold),
+		S3HealthIntervalMs:      int64Ptr(m.S3HealthIntervalMs),
+		S3HealthTimeoutMs:       int64Ptr(m.S3HealthTimeoutMs),
+		VaultHealthTransitProbe: boolPtr(m.VaultHealthTransitProbe),
+		VaultHealthIntervalMs:   int64Ptr(m.VaultHealthIntervalMs),
 	}
 }
 
 func settingsResponseToModel(resp settingsResponseAPI) (settingsResourceModel, diag.Diagnostics) {
 	effective, diags := types.ObjectValue(settingsEffectiveAttrTypes, map[string]attr.Value{
-		"s3_health_up_threshold":   types.Int64PointerValue(resp.S3HealthUpThreshold),
-		"s3_health_down_threshold": types.Int64PointerValue(resp.S3HealthDownThreshold),
-		"s3_health_interval_ms":    types.Int64PointerValue(resp.S3HealthIntervalMs),
-		"s3_health_timeout_ms":     types.Int64PointerValue(resp.S3HealthTimeoutMs),
+		"s3_health_up_threshold":     types.Int64PointerValue(resp.S3HealthUpThreshold),
+		"s3_health_down_threshold":   types.Int64PointerValue(resp.S3HealthDownThreshold),
+		"s3_health_interval_ms":      types.Int64PointerValue(resp.S3HealthIntervalMs),
+		"s3_health_timeout_ms":       types.Int64PointerValue(resp.S3HealthTimeoutMs),
+		"vault_health_transit_probe": types.BoolPointerValue(resp.VaultHealthTransitProbe),
+		"vault_health_interval_ms":   types.Int64PointerValue(resp.VaultHealthIntervalMs),
 	})
 	o := resp.Overrides
 	return settingsResourceModel{
-		ID:                    types.StringValue(settingsID),
-		S3HealthUpThreshold:   types.Int64PointerValue(o.S3HealthUpThreshold),
-		S3HealthDownThreshold: types.Int64PointerValue(o.S3HealthDownThreshold),
-		S3HealthIntervalMs:    types.Int64PointerValue(o.S3HealthIntervalMs),
-		S3HealthTimeoutMs:     types.Int64PointerValue(o.S3HealthTimeoutMs),
-		Effective:             effective,
+		ID:                      types.StringValue(settingsID),
+		S3HealthUpThreshold:     types.Int64PointerValue(o.S3HealthUpThreshold),
+		S3HealthDownThreshold:   types.Int64PointerValue(o.S3HealthDownThreshold),
+		S3HealthIntervalMs:      types.Int64PointerValue(o.S3HealthIntervalMs),
+		S3HealthTimeoutMs:       types.Int64PointerValue(o.S3HealthTimeoutMs),
+		VaultHealthTransitProbe: types.BoolPointerValue(o.VaultHealthTransitProbe),
+		VaultHealthIntervalMs:   types.Int64PointerValue(o.VaultHealthIntervalMs),
+		Effective:               effective,
 	}, diags
 }
