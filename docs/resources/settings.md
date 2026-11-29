@@ -18,10 +18,12 @@ Manages the singleton ArtifactAPI global settings overrides. Only one instance s
 # and use the server's environment defaults; destroying the resource
 # reverts every setting to them.
 resource "artifactapi_settings" "this" {
-  s3_health_up_threshold   = 2
-  s3_health_down_threshold = 5
-  s3_health_interval_ms    = 5000
-  s3_health_timeout_ms     = 2000
+  s3_health_up_threshold     = 2
+  s3_health_down_threshold   = 5
+  s3_health_interval_ms      = 5000
+  s3_health_timeout_ms       = 2000
+  vault_health_transit_probe = true
+  vault_health_interval_ms   = 30000
 }
 ```
 
@@ -34,6 +36,8 @@ resource "artifactapi_settings" "this" {
 - `s3_health_interval_ms` (Number) Interval between S3 health probes, in milliseconds. Must be between 500 and 3600000. Unset clears the override, reverting to the server's environment default.
 - `s3_health_timeout_ms` (Number) Timeout of each S3 health probe, in milliseconds; must be shorter than s3_health_interval_ms. Must be between 100 and 3599999. When s3_health_interval_ms is unset, the shorter-than-interval rule is checked against the server's default interval only at apply. Unset clears the override, reverting to the server's environment default.
 - `s3_health_up_threshold` (Number) Consecutive successful S3 health probes before the backend is marked up. Must be between 1 and 100. Unset clears the override, reverting to the server's environment default.
+- `vault_health_interval_ms` (Number) Interval between Vault health checks, in milliseconds, in transit mode. Must be between 1000 and 3600000. Unset clears the override, reverting to the server's environment default.
+- `vault_health_transit_probe` (Boolean) Health-check Vault with a billed transit encrypt instead of sys/health, in transit mode. Unset clears the override, reverting to the server's environment default.
 
 ### Read-Only
 
@@ -49,6 +53,8 @@ Read-Only:
 - `s3_health_interval_ms` (Number) Effective S3 health probe interval, in milliseconds.
 - `s3_health_timeout_ms` (Number) Effective S3 health probe timeout, in milliseconds.
 - `s3_health_up_threshold` (Number) Effective S3 health up threshold.
+- `vault_health_interval_ms` (Number) Effective Vault health check interval, in milliseconds.
+- `vault_health_transit_probe` (Boolean) Effective Vault health transit probe toggle.
 
 ## Import
 

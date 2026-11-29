@@ -44,10 +44,12 @@ type virtualAPI struct {
 }
 
 type settingsAPI struct {
-	S3HealthUpThreshold   *int64 `json:"s3_health_up_threshold"`
-	S3HealthDownThreshold *int64 `json:"s3_health_down_threshold"`
-	S3HealthIntervalMs    *int64 `json:"s3_health_interval_ms"`
-	S3HealthTimeoutMs     *int64 `json:"s3_health_timeout_ms"`
+	S3HealthUpThreshold     *int64 `json:"s3_health_up_threshold"`
+	S3HealthDownThreshold   *int64 `json:"s3_health_down_threshold"`
+	S3HealthIntervalMs      *int64 `json:"s3_health_interval_ms"`
+	S3HealthTimeoutMs       *int64 `json:"s3_health_timeout_ms"`
+	VaultHealthTransitProbe *bool  `json:"vault_health_transit_probe"`
+	VaultHealthIntervalMs   *int64 `json:"vault_health_interval_ms"`
 }
 
 type settingsResponseAPI struct {
