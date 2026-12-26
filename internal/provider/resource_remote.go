@@ -65,30 +65,31 @@ type remoteResource struct {
 }
 
 type remoteResourceModel struct {
-	Name              types.String `tfsdk:"name"`
-	BaseURL           types.String `tfsdk:"base_url"`
-	Mirrorlist        types.List   `tfsdk:"mirrorlist"`
-	MirrorStrategy    types.String `tfsdk:"mirror_strategy"`
-	Description       types.String `tfsdk:"description"`
-	Username          types.String `tfsdk:"username"`
-	Password          types.String `tfsdk:"password"`
-	ImmutableTTL      types.Int64  `tfsdk:"immutable_ttl"`
-	MutableTTL        types.Int64  `tfsdk:"mutable_ttl"`
-	CheckMutable      types.Bool   `tfsdk:"check_mutable"`
-	Patterns          types.List   `tfsdk:"patterns"`
-	Blocklist         types.List   `tfsdk:"blocklist"`
-	MutablePatterns   types.List   `tfsdk:"mutable_patterns"`
-	ImmutablePatterns types.List   `tfsdk:"immutable_patterns"`
-	BanTagsEnabled    types.Bool   `tfsdk:"ban_tags_enabled"`
-	BanTags           types.List   `tfsdk:"ban_tags"`
-	QuarantineEnabled types.Bool   `tfsdk:"quarantine_enabled"`
-	QuarantineDays    types.Int64  `tfsdk:"quarantine_days"`
-	StaleOnError      types.Bool   `tfsdk:"stale_on_error"`
-	ServeStale        types.Bool   `tfsdk:"serve_stale"`
-	CacheRepodata     types.Bool   `tfsdk:"cache_repodata"`
-	SyncInterval      types.Int64  `tfsdk:"sync_interval"`
-	ReleasesRemote    types.String `tfsdk:"releases_remote"`
-	GithubApp         types.String `tfsdk:"github_app"`
+	Name                 types.String `tfsdk:"name"`
+	BaseURL              types.String `tfsdk:"base_url"`
+	Mirrorlist           types.List   `tfsdk:"mirrorlist"`
+	MirrorStrategy       types.String `tfsdk:"mirror_strategy"`
+	Description          types.String `tfsdk:"description"`
+	Username             types.String `tfsdk:"username"`
+	Password             types.String `tfsdk:"password"`
+	ImmutableTTL         types.Int64  `tfsdk:"immutable_ttl"`
+	MutableTTL           types.Int64  `tfsdk:"mutable_ttl"`
+	CheckMutable         types.Bool   `tfsdk:"check_mutable"`
+	Patterns             types.List   `tfsdk:"patterns"`
+	Blocklist            types.List   `tfsdk:"blocklist"`
+	MutablePatterns      types.List   `tfsdk:"mutable_patterns"`
+	ImmutablePatterns    types.List   `tfsdk:"immutable_patterns"`
+	BanTagsEnabled       types.Bool   `tfsdk:"ban_tags_enabled"`
+	BanTags              types.List   `tfsdk:"ban_tags"`
+	QuarantineEnabled    types.Bool   `tfsdk:"quarantine_enabled"`
+	QuarantineDays       types.Int64  `tfsdk:"quarantine_days"`
+	StaleOnError         types.Bool   `tfsdk:"stale_on_error"`
+	ServeStale           types.Bool   `tfsdk:"serve_stale"`
+	CacheRepodata        types.Bool   `tfsdk:"cache_repodata"`
+	SyncInterval         types.Int64  `tfsdk:"sync_interval"`
+	ReleasesRemote       types.String `tfsdk:"releases_remote"`
+	GithubApp            types.String `tfsdk:"github_app"`
+	VaultCredentialsPath types.String `tfsdk:"vault_credentials_path"`
 
 	UpstreamDialTimeout           types.Int64 `tfsdk:"upstream_dial_timeout"`
 	UpstreamTLSTimeout            types.Int64 `tfsdk:"upstream_tls_timeout"`
@@ -210,6 +211,10 @@ func (r *remoteResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 		},
 		"github_app": schema.StringAttribute{
 			Description: "Name of an `artifactapi_github_app` whose installation token authenticates upstream GitHub requests; valid on github_rpm, github_deb and github_alpine remotes, and on generic/vcs remotes whose `base_url` is a GitHub host (checked server-side); cannot be combined with `username`/`password`.",
+			Optional:    true, Computed: true, Default: stringdefault.StaticString(""),
+		},
+		"vault_credentials_path": schema.StringAttribute{
+			Description: "Vault logical path (after `/v1/`) of a KV secret whose `username` and `password` fields authenticate upstream requests, e.g. `kv/data/artifactapi/dockerhub`. Cannot be combined with `github_app`.",
 			Optional:    true, Computed: true, Default: stringdefault.StaticString(""),
 		},
 		"upstream_dial_timeout": schema.Int64Attribute{
@@ -386,6 +391,24 @@ func (r *remoteResource) ValidateConfig(ctx context.Context, req resource.Valida
 		}
 	}
 
+	if knownNonEmpty(config.VaultCredentialsPath) {
+		p := config.VaultCredentialsPath.ValueString()
+		if knownNonEmpty(config.GithubApp) {
+			resp.Diagnostics.AddAttributeError(
+				path.Root("vault_credentials_path"),
+				"conflicting upstream credentials",
+				"vault_credentials_path cannot be combined with github_app.",
+			)
+		}
+		if !validVaultPath(p) {
+			resp.Diagnostics.AddAttributeError(
+				path.Root("vault_credentials_path"),
+				"invalid vault_credentials_path",
+				fmt.Sprintf("vault_credentials_path must be a KV secret path such as kv/data/artifactapi/dockerhub, got %q.", p),
+			)
+		}
+	}
+
 	if !config.SyncInterval.IsNull() && !config.SyncInterval.IsUnknown() {
 		if v := config.SyncInterval.ValueInt64(); v < 0 || v > maxSyncInterval {
 			resp.Diagnostics.AddAttributeError(
@@ -444,6 +467,7 @@ func (r *remoteResource) modelToAPI(ctx context.Context, m remoteResourceModel) 
 	api.BanTags = listToStrings(ctx, m.BanTags)
 	api.ReleasesRemote = m.ReleasesRemote.ValueString()
 	api.GithubApp = m.GithubApp.ValueString()
+	api.VaultCredentialsPath = m.VaultCredentialsPath.ValueString()
 	return api
 }
 
@@ -459,36 +483,58 @@ func mirrorStrategyOrDefault(s string) string {
 
 func (r *remoteResource) apiToModel(ctx context.Context, api remoteAPI) remoteResourceModel {
 	m := remoteResourceModel{
-		Name:              types.StringValue(api.Name),
-		BaseURL:           types.StringValue(api.BaseURL),
-		Mirrorlist:        stringsToList(ctx, api.Mirrorlist),
-		MirrorStrategy:    types.StringValue(mirrorStrategyOrDefault(api.MirrorStrategy)),
-		Description:       types.StringValue(api.Description),
-		Username:          types.StringValue(api.Username),
-		Password:          types.StringValue(api.Password),
-		ImmutableTTL:      types.Int64Value(api.ImmutableTTL),
-		MutableTTL:        types.Int64Value(api.MutableTTL),
-		CheckMutable:      types.BoolValue(api.CheckMutable),
-		Patterns:          stringsToList(ctx, api.Patterns),
-		Blocklist:         stringsToList(ctx, api.Blocklist),
-		MutablePatterns:   stringsToList(ctx, api.MutablePatterns),
-		ImmutablePatterns: stringsToList(ctx, api.ImmutablePatterns),
-		QuarantineEnabled: types.BoolValue(api.QuarantineEnabled),
-		QuarantineDays:    types.Int64Value(api.QuarantineDays),
-		StaleOnError:      types.BoolValue(api.StaleOnError),
-		ServeStale:        types.BoolValue(api.ServeStale),
-		CacheRepodata:     types.BoolValue(api.CacheRepodata),
-		SyncInterval:      types.Int64Value(api.SyncInterval),
-		BanTagsEnabled:    types.BoolValue(api.BanTagsEnabled),
-		BanTags:           stringsToList(ctx, api.BanTags),
-		ReleasesRemote:    types.StringValue(api.ReleasesRemote),
-		GithubApp:         types.StringValue(api.GithubApp),
+		Name:                 types.StringValue(api.Name),
+		BaseURL:              types.StringValue(api.BaseURL),
+		Mirrorlist:           stringsToList(ctx, api.Mirrorlist),
+		MirrorStrategy:       types.StringValue(mirrorStrategyOrDefault(api.MirrorStrategy)),
+		Description:          types.StringValue(api.Description),
+		Username:             types.StringValue(api.Username),
+		Password:             types.StringValue(api.Password),
+		ImmutableTTL:         types.Int64Value(api.ImmutableTTL),
+		MutableTTL:           types.Int64Value(api.MutableTTL),
+		CheckMutable:         types.BoolValue(api.CheckMutable),
+		Patterns:             stringsToList(ctx, api.Patterns),
+		Blocklist:            stringsToList(ctx, api.Blocklist),
+		MutablePatterns:      stringsToList(ctx, api.MutablePatterns),
+		ImmutablePatterns:    stringsToList(ctx, api.ImmutablePatterns),
+		QuarantineEnabled:    types.BoolValue(api.QuarantineEnabled),
+		QuarantineDays:       types.Int64Value(api.QuarantineDays),
+		StaleOnError:         types.BoolValue(api.StaleOnError),
+		ServeStale:           types.BoolValue(api.ServeStale),
+		CacheRepodata:        types.BoolValue(api.CacheRepodata),
+		SyncInterval:         types.Int64Value(api.SyncInterval),
+		BanTagsEnabled:       types.BoolValue(api.BanTagsEnabled),
+		BanTags:              stringsToList(ctx, api.BanTags),
+		ReleasesRemote:       types.StringValue(api.ReleasesRemote),
+		GithubApp:            types.StringValue(api.GithubApp),
+		VaultCredentialsPath: types.StringValue(api.VaultCredentialsPath),
 
 		UpstreamDialTimeout:           types.Int64Value(api.UpstreamDialTimeout),
 		UpstreamTLSTimeout:            types.Int64Value(api.UpstreamTLSTimeout),
 		UpstreamResponseHeaderTimeout: types.Int64Value(api.UpstreamResponseHeaderTimeout),
 	}
 	return m
+}
+
+var reservedVaultMounts = map[string]bool{"sys": true, "auth": true, "identity": true, "cubbyhole": true}
+
+// validVaultPath mirrors the API's check: a relative logical path with
+// non-empty segments, no traversal, query or fragment, outside Vault's system
+// mounts and not a KV v2 metadata path.
+func validVaultPath(p string) bool {
+	if p == "" || strings.ContainsAny(p, "?#%\\ ") {
+		return false
+	}
+	segs := strings.Split(p, "/")
+	if reservedVaultMounts[segs[0]] {
+		return false
+	}
+	for i, seg := range segs {
+		if seg == "" || seg == "." || seg == ".." || (i > 0 && seg == "metadata") {
+			return false
+		}
+	}
+	return true
 }
 
 func knownNonEmpty(v types.String) bool {

@@ -64,3 +64,4 @@ output "dockerhub_package_type" {
 - `upstream_dial_timeout` (Number) Upstream TCP connect timeout in seconds (0 = server default).
 - `upstream_response_header_timeout` (Number) Upstream response-header timeout in seconds (0 = server default).
 - `upstream_tls_timeout` (Number) Upstream TLS handshake timeout in seconds (0 = server default).
+- `vault_credentials_path` (String) Vault path of the secret holding upstream username/password.

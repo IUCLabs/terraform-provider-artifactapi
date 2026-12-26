@@ -17,3 +17,11 @@ resource "artifactapi_remote_docker" "dockerhub" {
     "^bitnami/",
   ]
 }
+
+# Private registry whose upstream username/password live in a Vault KV secret.
+resource "artifactapi_remote_docker" "ghcr_private" {
+  name                   = "ghcr-private"
+  base_url               = "https://ghcr.io"
+  description            = "GitHub Container Registry (authenticated)"
+  vault_credentials_path = "kv/data/artifactapi/ghcr"
+}

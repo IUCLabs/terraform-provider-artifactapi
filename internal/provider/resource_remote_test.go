@@ -1051,3 +1051,94 @@ func TestGithubApp_RemoteUnsetClearsIt(t *testing.T) {
 		t.Errorf("github_app must be empty after removal, got %q", h.str(state, "github_app"))
 	}
 }
+
+func TestVaultCredentialsPath_RemoteRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	r := &remoteResource{packageType: "docker"}
+	m := r.apiToModel(ctx, remoteAPI{Name: "dockerhub", BaseURL: "https://registry-1.docker.io", VaultCredentialsPath: "kv/data/artifactapi/dockerhub"})
+	if m.VaultCredentialsPath.ValueString() != "kv/data/artifactapi/dockerhub" {
+		t.Fatalf("apiToModel vault_credentials_path: got %v", m.VaultCredentialsPath)
+	}
+	body, err := json.Marshal(r.modelToAPI(ctx, m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `"vault_credentials_path":"kv/data/artifactapi/dockerhub"`) {
+		t.Errorf("request body must carry vault_credentials_path: %s", body)
+	}
+	if got := r.apiToModel(ctx, remoteAPI{}).VaultCredentialsPath; got.IsNull() || got.ValueString() != "" {
+		t.Errorf("absent vault_credentials_path must read back as the empty default, got %v", got)
+	}
+}
+
+func TestValidateConfig_VaultCredentialsPath(t *testing.T) {
+	ctx := context.Background()
+	str := func(s string) tftypes.Value { return tftypes.NewValue(tftypes.String, s) }
+	cases := []struct {
+		name string
+		set  map[string]tftypes.Value
+		errs int
+	}{
+		{"kv2 data path", map[string]tftypes.Value{"vault_credentials_path": str("kv/data/artifactapi/dockerhub")}, 0},
+		{"kv1 path", map[string]tftypes.Value{"vault_credentials_path": str("secret/dockerhub")}, 0},
+		{"empty", map[string]tftypes.Value{"vault_credentials_path": str("")}, 0},
+		{"unknown", map[string]tftypes.Value{"vault_credentials_path": tftypes.NewValue(tftypes.String, tftypes.UnknownValue)}, 0},
+		{"with static creds", map[string]tftypes.Value{"vault_credentials_path": str("kv/data/x"), "username": str("u"), "password": str("p")}, 0},
+		{"leading slash", map[string]tftypes.Value{"vault_credentials_path": str("/kv/data/x")}, 1},
+		{"traversal", map[string]tftypes.Value{"vault_credentials_path": str("kv/data/../x")}, 1},
+		{"trailing slash", map[string]tftypes.Value{"vault_credentials_path": str("kv/data/x/")}, 1},
+		{"query", map[string]tftypes.Value{"vault_credentials_path": str("kv/data/x?version=1")}, 1},
+		{"space", map[string]tftypes.Value{"vault_credentials_path": str("kv/data/a b")}, 1},
+		{"sys mount", map[string]tftypes.Value{"vault_credentials_path": str("sys/mounts")}, 1},
+		{"cubbyhole mount", map[string]tftypes.Value{"vault_credentials_path": str("cubbyhole/x")}, 1},
+		{"kv2 metadata", map[string]tftypes.Value{"vault_credentials_path": str("kv/metadata/x")}, 1},
+		{"with github_app", map[string]tftypes.Value{"vault_credentials_path": str("kv/data/x"), "github_app": str("acme")}, 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &remoteResource{packageType: "docker"}
+			var resp resource.ValidateConfigResponse
+			r.ValidateConfig(ctx, resource.ValidateConfigRequest{Config: remoteConfig(ctx, t, r, tc.set)}, &resp)
+			if got := resp.Diagnostics.ErrorsCount(); got != tc.errs {
+				t.Errorf("expected %d errors, got %v", tc.errs, resp.Diagnostics.Errors())
+			}
+		})
+	}
+}
+
+func TestVaultCredentialsPath_RemoteUpdateAndClear(t *testing.T) {
+	fake := &fakeRemotes{remotes: map[string]map[string]any{}}
+	h := newResourceHarness(t, fake, "artifactapi_remote_docker", newRemoteResource("docker"))
+	base := map[string]any{"name": "dockerhub", "base_url": "https://registry-1.docker.io"}
+	withPath := func(p string) map[string]any {
+		c := maps.Clone(base)
+		c["vault_credentials_path"] = p
+		return c
+	}
+	lastPut := func() map[string]any {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		return fake.puts[len(fake.puts)-1]
+	}
+
+	state := h.converge(h.null(), h.config(withPath("kv/data/artifactapi/dockerhub")))
+	if got := h.str(state, "vault_credentials_path"); got != "kv/data/artifactapi/dockerhub" {
+		t.Fatalf("vault_credentials_path must be set after create, got %q", got)
+	}
+
+	state = h.converge(state, h.config(withPath("kv/data/artifactapi/dockerhub-ro")))
+	if v := lastPut()["vault_credentials_path"]; v != "kv/data/artifactapi/dockerhub-ro" {
+		t.Errorf("update must send the new vault_credentials_path, got %v", v)
+	}
+	if got := h.str(state, "vault_credentials_path"); got != "kv/data/artifactapi/dockerhub-ro" {
+		t.Errorf("vault_credentials_path must be updated, got %q", got)
+	}
+
+	state = h.converge(state, h.config(base))
+	if v, ok := lastPut()["vault_credentials_path"]; ok && v != "" {
+		t.Errorf("removing vault_credentials_path must clear it in the full-replace PUT: %v", v)
+	}
+	if got := h.str(state, "vault_credentials_path"); got != "" {
+		t.Errorf("vault_credentials_path must be empty after removal, got %q", got)
+	}
+}

@@ -60,6 +60,7 @@ resource "artifactapi_remote_ansible" "galaxy" {
 - `upstream_response_header_timeout` (Number) Upstream response-header timeout in seconds (0 = server default).
 - `upstream_tls_timeout` (Number) Upstream TLS handshake timeout in seconds (0 = server default).
 - `username` (String, Sensitive) Username for upstream authentication.
+- `vault_credentials_path` (String) Vault logical path (after `/v1/`) of a KV secret whose `username` and `password` fields authenticate upstream requests, e.g. `kv/data/artifactapi/dockerhub`. Cannot be combined with `github_app`.
 
 ## Import
 
